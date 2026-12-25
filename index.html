@@ -26,17 +26,34 @@
 <script>
 const gb = b => (b / 1073741824).toFixed(1);
 async function tick(){
-  const s = await (await fetch('/api/stats')).json();
-  document.getElementById('host').textContent = s.host;
-  document.getElementById('cpu').textContent = s.cpu + '% (' + s.cores + ' cores)';
-  document.getElementById('cpuFill').style.width = s.cpu + '%';
-  document.getElementById('ram').textContent = gb(s.ram_used) + ' / ' + gb(s.ram_total) + ' GB';
-  document.getElementById('ramFill').style.width = (100 * s.ram_used / s.ram_total) + '%';
-  document.getElementById('disk').textContent = gb(s.disk_used) + ' / ' + gb(s.disk_total) + ' GB';
-  document.getElementById('diskFill').style.width = (100 * s.disk_used / s.disk_total) + '%';
-  document.getElementById('up').textContent = s.uptime;
-  document.getElementById('top').innerHTML = s.top.map(p =>
-    '<tr><td>' + p.name + '</td><td>' + p.mb + ' MB</td></tr>').join('');
+  try {
+    const response = await fetch('/api/stats');
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const s = await response.json();
+    document.getElementById('host').textContent = s.host;
+    document.getElementById('cpu').textContent = s.cpu + '% (' + s.cores + ' cores)';
+    document.getElementById('cpuFill').style.width = s.cpu + '%';
+    document.getElementById('ram').textContent = gb(s.ram_used) + ' / ' + gb(s.ram_total) + ' GB';
+    document.getElementById('ramFill').style.width = (100 * s.ram_used / s.ram_total) + '%';
+    document.getElementById('disk').textContent = gb(s.disk_used) + ' / ' + gb(s.disk_total) + ' GB';
+    document.getElementById('diskFill').style.width = (100 * s.disk_used / s.disk_total) + '%';
+    document.getElementById('up').textContent = s.uptime;
+
+    const table = document.getElementById('top');
+    table.replaceChildren();
+    for (const process of s.top) {
+      const row = document.createElement('tr');
+      const name = document.createElement('td');
+      const memory = document.createElement('td');
+      name.textContent = process.name;
+      memory.textContent = process.mb + ' MB';
+      row.append(name, memory);
+      table.append(row);
+    }
+  } catch (error) {
+    document.getElementById('host').textContent = 'API недоступен';
+    document.getElementById('cpu').textContent = error.message;
+  }
 }
 tick();
 setInterval(tick, 2000);
