@@ -21,6 +21,15 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 LOGGER = logging.getLogger(__name__)
+SERVER_STARTED_AT = time.monotonic()
+
+DIAGNOSTICS: dict[str, Any] = {
+    "collector_errors": 0,
+    "last_collection": None,
+    "last_error": None,
+    "api_latency_ms": 0.0,
+}
+
 PAGE = (Path(__file__).parent / "index.html").read_text(encoding="utf-8")
 DISK_PATH = os.getenv("DISK_PATH", "C:\\" if os.name == "nt" else "/")
 METRICS_INTERVAL_SECONDS = float(os.getenv("METRICS_INTERVAL_SECONDS", "2"))
@@ -100,6 +109,7 @@ async def collect_and_store(
 ) -> None:
     loop = asyncio.get_running_loop()
     metrics = await loop.run_in_executor(sampler, collect_system_metrics)
+
     await pool.execute(
         INSERT_METRIC,
         metrics["host"],
@@ -112,6 +122,9 @@ async def collect_and_store(
         metrics["uptime_seconds"],
         json.dumps(metrics["top_processes"]),
     )
+
+    DIAGNOSTICS["last_collection"] = datetime.now(timezone.utc).isoformat()
+    DIAGNOSTICS["last_error"] = None
 
 
 async def collect_metrics_forever(
@@ -128,7 +141,9 @@ async def collect_metrics_forever(
             TimeoutError,
             ValueError,
             psutil.Error,
-        ):
+        ) as error:
+            DIAGNOSTICS["collector_errors"] += 1
+            DIAGNOSTICS["last_error"] = str(error)
             LOGGER.exception("Failed to collect or store system metrics")
 
 
@@ -153,10 +168,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         app.state.pool = pool
         await collect_and_store(pool, sampler)
+
         collector = asyncio.create_task(
             collect_metrics_forever(pool, sampler),
             name="metrics-collector",
         )
+        app.state.collector = collector
         yield
     finally:
         if collector is not None:
@@ -170,6 +187,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="GreenDash API", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def measure_api_latency(request: Request, call_next):
+    started_at = time.perf_counter()
+    try:
+        return await call_next(request)
+    finally:
+        DIAGNOSTICS["api_latency_ms"] = round(
+            (time.perf_counter() - started_at) * 1000,
+            2,
+        )
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -266,3 +295,57 @@ async def metric_history(
 async def health(request: Request) -> dict[str, str]:
     await request.app.state.pool.fetchval("SELECT 1")
     return {"status": "ok"}
+
+
+@app.get("/api/server")
+async def server_status(request: Request) -> dict[str, Any]:
+    pool = request.app.state.pool
+
+    database: dict[str, Any] = {
+        "status": "offline",
+        "version": None,
+        "records": None,
+        "latency_ms": None,
+    }
+
+    try:
+        db_started_at = time.perf_counter()
+        async with pool.acquire() as connection:
+            await connection.fetchval("SELECT 1")
+            version = await connection.fetchval("SHOW server_version")
+            records = await connection.fetchval("SELECT COUNT(*) FROM metrics")
+
+        database = {
+            "status": "online",
+            "version": version,
+            "records": records,
+            "latency_ms": round(
+                (time.perf_counter() - db_started_at) * 1000,
+                2,
+            ),
+        }
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+        LOGGER.exception("Database status check failed")
+
+    collector = getattr(request.app.state, "collector", None)
+    collector_running = collector is not None and not collector.done()
+
+    return {
+        "api": {
+            "status": "online",
+            "uptime_seconds": int(time.monotonic() - SERVER_STARTED_AT),
+            "python_version": platform.python_version(),
+            "host": platform.node(),
+            "latency_ms": DIAGNOSTICS["api_latency_ms"],
+        },
+        "database": database,
+        "collector": {
+            "status": "running" if collector_running else "stopped",
+            "interval_seconds": METRICS_INTERVAL_SECONDS,
+            "last_collection": DIAGNOSTICS["last_collection"],
+        },
+        "errors": {
+            "collector_total": DIAGNOSTICS["collector_errors"],
+            "last_error": DIAGNOSTICS["last_error"],
+        },
+    }
