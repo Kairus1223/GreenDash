@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>системный мониторинг</title>
+<style>
+ body{background:#0a0f0a;color:#33ff66;font-family:monospace;margin:0;padding:24px}
+ h1{letter-spacing:3px;font-size:20px}
+ .row{margin:14px 0}
+ .bar{border:1px solid #33ff66;height:18px;margin-top:4px}
+ .fill{background:#33ff66;height:100%;width:0%}
+ .label{display:flex;justify-content:space-between}
+ table{border-collapse:collapse;width:100%}
+ td{border:1px solid #1d7a3a;padding:4px 8px}
+ .dim{color:#1d7a3a}
+</style></head><body>
+<h1>Мониторинг :: <span id="host">...</span></h1>
+<div class="row"><div class="label"><span>Процессор</span><span id="cpu">-</span></div>
+ <div class="bar"><div class="fill" id="cpuFill"></div></div></div>
+<div class="row"><div class="label"><span>Оперативка</span><span id="ram">-</span></div>
+ <div class="bar"><div class="fill" id="ramFill"></div></div></div>
+<div class="row"><div class="label"><span>Диск</span><span id="disk">-</span></div>
+ <div class="bar"><div class="fill" id="diskFill"></div></div></div>
+<div class="row dim">uptime: <span id="up">-</span> s</div>
+<h1>Большие нагрузки:</h1>
+<table id="top"></table>
+<script>
+const gb = b => (b / 1073741824).toFixed(1);
+async function tick(){
+  const s = await (await fetch('/api/stats')).json();
+  document.getElementById('host').textContent = s.host;
+  document.getElementById('cpu').textContent = s.cpu + '% (' + s.cores + ' cores)';
+  document.getElementById('cpuFill').style.width = s.cpu + '%';
+  document.getElementById('ram').textContent = gb(s.ram_used) + ' / ' + gb(s.ram_total) + ' GB';
+  document.getElementById('ramFill').style.width = (100 * s.ram_used / s.ram_total) + '%';
+  document.getElementById('disk').textContent = gb(s.disk_used) + ' / ' + gb(s.disk_total) + ' GB';
+  document.getElementById('diskFill').style.width = (100 * s.disk_used / s.disk_total) + '%';
+  document.getElementById('up').textContent = s.uptime;
+  document.getElementById('top').innerHTML = s.top.map(p =>
+    '<tr><td>' + p.name + '</td><td>' + p.mb + ' MB</td></tr>').join('');
+}
+tick();
+setInterval(tick, 2000);
+</script>
+</body></html>
